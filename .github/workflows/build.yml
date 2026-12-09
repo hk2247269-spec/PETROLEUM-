@@ -2,8 +2,12 @@ name: Build Petroleum Fabric Mod
 
 on:
   push:
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -12,41 +16,59 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # No "cache: gradle" here: that option looks for Gradle files BEFORE the zip is extracted and fails.
-      - name: Setup Java 25
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '25'
-
-      - name: Extract Petroleum Mod
+      - name: Locate or Extract Petroleum Source
+        id: project
+        shell: bash
         run: |
-          if [ -z "$(find . -name build.gradle -not -path './.git/*' | head -1)" ]; then
-            ZIP=$(find . -iname '*petroleum*.zip' -not -path './.git/*' | head -1)
-            [ -n "$ZIP" ] || { echo "No build.gradle and no petroleum zip found in repo"; exit 1; }
-            echo "Extracting $ZIP"
-            mkdir -p _extracted && unzip -q "$ZIP" -d _extracted
+          set -euo pipefail
+
+          PROJECT_DIR="$(find . -type f -name build.gradle -not -path './.git/*' -not -path './_petroleum_source/*' -printf '%h\n' | head -n 1 || true)"
+
+          if [ -z "$PROJECT_DIR" ]; then
+            ZIP_FILE="$(find . -type f -name '*.zip' -not -path './.git/*' -printf '%p\n' | head -n 1 || true)"
+
+            if [ -z "$ZIP_FILE" ]; then
+              echo "ERROR: No build.gradle or source ZIP found in the repository."
+              echo "Upload the complete Petroleum source ZIP to the repository, or commit the extracted petroleum-mod folder."
+              find . -maxdepth 4 -type f | sort | head -200
+              exit 1
+            fi
+
+            echo "Extracting source archive: $ZIP_FILE"
+            mkdir -p _petroleum_source
+            unzip -q "$ZIP_FILE" -d _petroleum_source
+
+            PROJECT_DIR="$(find _petroleum_source -type f -name build.gradle -printf '%h\n' | head -n 1 || true)"
           fi
 
-      - name: Locate Gradle Project
-        id: locate
-        run: |
-          F=$(find . -name build.gradle -not -path './.git/*' | head -1)
-          [ -n "$F" ] || { echo "build.gradle not found"; exit 1; }
-          echo "dir=$(dirname "$F")" >> "$GITHUB_OUTPUT"
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: ZIP was extracted, but no build.gradle was found inside it."
+            find _petroleum_source -maxdepth 6 -type f | sort | head -200
+            exit 1
+          fi
 
-      - name: Setup Gradle
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Using Gradle project: $PROJECT_DIR"
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up Gradle 9.4.1
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '9.4.1'
+          gradle-version: "9.4.1"
 
       - name: Compile Petroleum Mod
-        working-directory: ${{ steps.locate.outputs.dir }}
-        run: gradle build --stacktrace
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: gradle --no-daemon clean build
 
       - name: Upload Petroleum Mod
         uses: actions/upload-artifact@v4
         with:
-          name: petroleum-mod-jar
-          path: ${{ steps.locate.outputs.dir }}/build/libs/*.jar
+          name: petroleum-mod
+          path: ${{ steps.project.outputs.dir }}/build/libs/*.jar
+          if-no-files-found: error
           
